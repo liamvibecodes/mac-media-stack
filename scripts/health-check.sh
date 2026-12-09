@@ -10,6 +10,9 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib/runtime.sh
 source "$SCRIPT_DIR/scripts/lib/runtime.sh"
+# shellcheck source=scripts/lib/download-client.sh
+source "$SCRIPT_DIR/scripts/lib/download-client.sh"
+DOWNLOAD_CLIENT="$(get_download_client "$SCRIPT_DIR/.env")"
 
 # Load media server choice
 if [[ -f "$SCRIPT_DIR/.env" ]]; then
@@ -58,7 +61,7 @@ echo ""
 
 # Check containers are running
 echo "Containers:"
-for name in gluetun qbittorrent prowlarr sonarr radarr bazarr flaresolverr seerr; do
+for name in $(download_client_containers "$DOWNLOAD_CLIENT") prowlarr sonarr radarr bazarr flaresolverr seerr; do
     state=$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null)
     if [[ "$state" == "running" ]]; then
         echo -e "  ${GREEN}OK${NC}  $name"
@@ -90,7 +93,11 @@ fi
 
 echo ""
 echo "Web UIs:"
-check_service "qBittorrent" "http://localhost:8080"
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    check_service "SABnzbd" "http://localhost:8085/api?mode=version"
+else
+    check_service "qBittorrent" "http://localhost:8080"
+fi
 check_service "Prowlarr" "http://localhost:9696"
 check_service "Sonarr" "http://localhost:8989"
 check_service "Radarr" "http://localhost:7878"
@@ -98,6 +105,10 @@ check_service "Bazarr" "http://localhost:6767"
 check_service "Seerr" "http://localhost:5055"
 
 echo ""
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+echo "VPN:"
+echo -e "  ${YELLOW}SKIP${NC}  Usenet mode (SABnzbd uses an encrypted SSL connection, no VPN container)"
+else
 echo "VPN:"
 vpn_ip=$(docker exec gluetun sh -lc 'cat /tmp/gluetun/ip 2>/dev/null || true' 2>/dev/null)
 vpn_iface=$(docker exec gluetun sh -lc 'ls /sys/class/net 2>/dev/null | grep -E "^(tun|wg)[0-9]+$" | head -1' 2>/dev/null)
@@ -114,6 +125,7 @@ elif [[ -z "$vpn_iface" ]]; then
 else
     echo -e "  ${RED}FAIL${NC}  VPN health is unhealthy"
     ((FAIL++))
+fi
 fi
 
 echo ""

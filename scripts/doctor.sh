@@ -12,6 +12,8 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="$SCRIPT_DIR/.env"
+# shellcheck source=scripts/lib/download-client.sh
+source "$SCRIPT_DIR/scripts/lib/download-client.sh"
 MEDIA_DIR="$HOME/Media"
 
 PASS=0
@@ -69,6 +71,8 @@ if [[ -f "$ENV_FILE" ]]; then
     fi
 fi
 
+DOWNLOAD_CLIENT="$(get_download_client "$ENV_FILE")"
+
 ok() { echo -e "  ${GREEN}OK${NC}   $1"; PASS=$((PASS + 1)); }
 warn() { echo -e "  ${YELLOW}WARN${NC} $1"; WARN=$((WARN + 1)); }
 fail() { echo -e "  ${RED}FAIL${NC} $1"; FAIL=$((FAIL + 1)); }
@@ -102,16 +106,31 @@ fi
 # .env
 if [[ -f "$ENV_FILE" ]]; then
     ok ".env exists"
-    if grep -q '^WIREGUARD_PRIVATE_KEY=your_wireguard_private_key_here' "$ENV_FILE"; then
-        fail "WIREGUARD_PRIVATE_KEY is still a placeholder in .env"
+    if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+        ok "Download method: Usenet (SABnzbd), VPN keys not needed"
+        if [[ "$(env_get COMPOSE_FILE "$ENV_FILE")" == "$USENET_COMPOSE_FILE_VALUE" ]]; then
+            ok "COMPOSE_FILE includes docker-compose.usenet.yml"
+        else
+            fail "DOWNLOAD_CLIENT=sabnzbd but COMPOSE_FILE is not set (run: bash scripts/setup.sh --usenet)"
+        fi
+        missing=$(usenet_missing_settings "$ENV_FILE" | tr '\n' ' ')
+        if [[ -n "${missing// /}" ]]; then
+            warn "Usenet details still empty: $missing(configure.sh will ask for them)"
+        else
+            ok "Usenet provider and indexer details appear set"
+        fi
     else
-        ok "WIREGUARD_PRIVATE_KEY appears set"
-    fi
+        if grep -q '^WIREGUARD_PRIVATE_KEY=your_wireguard_private_key_here' "$ENV_FILE"; then
+            fail "WIREGUARD_PRIVATE_KEY is still a placeholder in .env"
+        else
+            ok "WIREGUARD_PRIVATE_KEY appears set"
+        fi
 
-    if grep -q '^WIREGUARD_ADDRESSES=your_wireguard_address_here' "$ENV_FILE"; then
-        fail "WIREGUARD_ADDRESSES is still a placeholder in .env"
-    else
-        ok "WIREGUARD_ADDRESSES appears set"
+        if grep -q '^WIREGUARD_ADDRESSES=your_wireguard_address_here' "$ENV_FILE"; then
+            fail "WIREGUARD_ADDRESSES is still a placeholder in .env"
+        else
+            ok "WIREGUARD_ADDRESSES appears set"
+        fi
     fi
 else
     fail ".env is missing (run: bash scripts/setup.sh)"
@@ -128,7 +147,8 @@ done
 
 # Compose render
 if [[ -f "$SCRIPT_DIR/docker-compose.yml" ]] && [[ -f "$ENV_FILE" ]]; then
-    if docker compose -f "$SCRIPT_DIR/docker-compose.yml" config >/dev/null 2>&1; then
+    # Run from the project folder so COMPOSE_FILE in .env (Usenet mode) is honoured
+    if (cd "$SCRIPT_DIR" && docker compose config >/dev/null 2>&1); then
         ok "docker-compose.yml renders with current .env"
     else
         fail "docker-compose.yml failed to render (check .env values)"
@@ -136,7 +156,12 @@ if [[ -f "$SCRIPT_DIR/docker-compose.yml" ]] && [[ -f "$ENV_FILE" ]]; then
 fi
 
 # Port checks
-PORTS=(5055 9696 8989 7878 8080 6767 8191)
+PORTS=(5055 9696 8989 7878 6767 8191)
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    PORTS+=(8085)
+else
+    PORTS+=(8080)
+fi
 if [[ "$MEDIA_SERVER" == "jellyfin" ]]; then
     PORTS+=(8096)
 else

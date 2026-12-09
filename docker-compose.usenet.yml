@@ -1,0 +1,44 @@
+# =============================================================
+# Usenet mode (opt-in): SABnzbd instead of qBittorrent + Gluetun
+# =============================================================
+# This file is layered on top of docker-compose.yml. You do not need to
+# edit it. It is switched on by this line in .env:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.usenet.yml
+#
+# `bash bootstrap.sh --usenet` or `bash scripts/setup.sh --usenet`
+# writes that line for you (together with DOWNLOAD_CLIENT=sabnzbd).
+#
+# What it does:
+#   - adds the SABnzbd download client
+#   - moves gluetun + qbittorrent into a "torrent" profile so they do not
+#     start (Usenet downloads are encrypted with SSL, so no VPN container
+#     is needed)
+# =============================================================
+
+services:
+  gluetun:
+    profiles: ["torrent"]
+
+  qbittorrent:
+    profiles: ["torrent"]
+
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd@sha256:a3f7aef32b8c534b85ebe4880423c2c9d783f0b23be8402c6c9593779bf44b52
+    container_name: sabnzbd
+    hostname: sabnzbd    # SABnzbd only answers hostnames it trusts; this makes "sabnzbd" one of them
+    environment:
+      - PUID=${PUID:-501}
+      - PGID=${PGID:-20}
+      - TZ=${TIMEZONE:-America/New_York}
+    volumes:
+      - ${MEDIA_DIR}/config/sabnzbd:/config
+      - ${MEDIA_DIR}/Downloads:/downloads
+    ports:
+      - 127.0.0.1:8085:8080    # sabnzbd webui (host 8085 so it never clashes with qBittorrent's 8080)
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:8080/api?mode=version' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped

@@ -19,7 +19,7 @@ If you already have OrbStack (or Docker Desktop) and Plex installed, you can run
 curl -fsSL https://raw.githubusercontent.com/liamvibecodes/mac-media-stack/main/bootstrap.sh | bash
 ```
 
-It will prompt you for VPN keys and walk you through the Seerr login. If you'd rather do each step yourself, continue with the manual guide below.
+It will prompt you for VPN keys (or your Usenet details, if you chose Usenet) and walk you through the Seerr login. If you'd rather do each step yourself, continue with the manual guide below.
 
 You can also run it locally with custom paths:
 
@@ -32,6 +32,14 @@ To use Jellyfin instead of Plex:
 ```bash
 bash bootstrap.sh --jellyfin
 ```
+
+To download with Usenet instead of torrents (see [Choose How You Download](#choose-how-you-download) first):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/liamvibecodes/mac-media-stack/main/bootstrap.sh | bash -s -- --usenet
+```
+
+Flags can be combined, for example `--usenet --jellyfin`.
 
 Already on an older clone and want the newest release tag:
 
@@ -65,12 +73,61 @@ Or for manual setup, set `MEDIA_SERVER=jellyfin` in your `.env` file.
 
 ---
 
+## Choose How You Download
+
+Radarr and Sonarr need somewhere to download from. This stack supports two ways. Pick one:
+
+| | Torrents (default) | Usenet |
+|---|---|---|
+| **What it is** | Files are shared between ordinary people's computers | Files are stored on big commercial servers you download from directly |
+| **Download app** | qBittorrent | SABnzbd |
+| **Privacy** | Needs a VPN (ProtonVPN), set up for you | Encrypted (SSL) connection to your provider, no VPN needed |
+| **Cost** | VPN subscription | Two subscriptions: a provider and an indexer |
+| **Search sites** | Free public sites, set up for you | Your indexer, set up for you from your API key |
+| **Speed** | Depends on how many people share the file | Usually uses your full internet speed |
+| **You'll need** | 2 VPN values (Step 5A) | Provider login + indexer URL and API key (Step 5B) |
+
+**Not sure?** If you already pay for ProtonVPN, stay with torrents. If someone gave you Usenet accounts, or you want faster and more reliable downloads, choose Usenet.
+
+### Usenet: what you need
+
+Usenet needs **two separate accounts**. They are different companies and do different jobs. Think of it like a library: the provider is the building full of books, the indexer is the catalogue that tells you which shelf a book is on.
+
+**1. A Usenet provider** (the server you download from)
+
+- It's a paid subscription. Well-known examples include Newshosting, Eweka, Frugal Usenet and UsenetServer (examples only, not recommendations).
+- After signing up you get a welcome email or an account page with these details. Write them down:
+
+| Detail | What it looks like | Where it goes |
+|---|---|---|
+| Server address | `news.example.com` | `USENET_HOST` |
+| Port | Use the **SSL** port, usually `563` | `USENET_PORT` |
+| Username | Your provider username (often **not** your email) | `USENET_USERNAME` |
+| Password | Your provider password | `USENET_PASSWORD` |
+| Connections | How many your plan allows (often 20 to 100). If unsure, use `20` | `USENET_CONNECTIONS` |
+
+**2. A Usenet indexer** (the search engine)
+
+- Usually a small yearly or lifetime fee. Well-known examples include NZBgeek, DrunkenSlug, NZBFinder and NZBPlanet (examples only; some only open sign-ups now and then).
+- After signing up, open your **profile** or **API** page on the indexer's website. You need:
+
+| Detail | What it looks like | Where it goes |
+|---|---|---|
+| Website / API URL | `https://api.nzbgeek.info` (check the indexer's API page; pasting the address with `/api` on the end is fine too) | `INDEXER_URL` |
+| API key | A long string of letters and numbers | `INDEXER_API_KEY` |
+| Name | Anything you like, e.g. `NZBgeek` | `INDEXER_NAME` |
+
+You don't need to understand anything else. The configure script (Step 8) logs SABnzbd in to your provider, tests that the login works, adds your indexer to Prowlarr, and connects everything to Radarr and Sonarr.
+
+---
+
 ## What You Need
 
 - A Mac (any recent macOS)
 - An internet connection
 - At least 50GB free disk space (media libraries will need more)
-- Your VPN keys (two values: a private key and an address)
+- **Torrents (default):** your VPN keys (two values: a private key and an address)
+- **Or Usenet:** your provider login and indexer API key (see [Usenet: what you need](#usenet-what-you-need))
 - A free Plex account (create one at https://plex.tv if you don't have one), OR use Jellyfin (no account needed)
 
 ---
@@ -150,11 +207,23 @@ This creates all the folders and prepares your configuration file.
 bash scripts/setup.sh
 ```
 
+**Using Usenet?** Run this instead:
+
+```bash
+bash scripts/setup.sh --usenet
+```
+
 You should see "Setup complete!" at the end.
+
+> `--usenet` saves your choice in `.env` (`DOWNLOAD_CLIENT=sabnzbd` plus a `COMPOSE_FILE=...` line). That line is what tells Docker to start SABnzbd and skip qBittorrent and the VPN. Don't delete it. To go back to torrents later, run `bash scripts/setup.sh --torrent`.
 
 ---
 
-## Step 5: Add Your VPN Keys
+## Step 5: Add Your Download Details
+
+Do **5A** if you chose torrents (the default), or **5B** if you chose Usenet. Not both.
+
+### Step 5A: Add Your VPN Keys (torrents)
 
 You need two values from your ProtonVPN account: a **WireGuard Private Key** and a **WireGuard Address**. Get your WireGuard private key from https://account.protonvpn.com/downloads#wireguard-configuration, or use the ones provided to you.
 
@@ -177,6 +246,35 @@ WIREGUARD_ADDRESSES=10.2.0.2/32
 ```
 
 4. Save and close TextEdit (Cmd+S, then Cmd+Q)
+
+### Step 5B: Add Your Usenet Details (Usenet)
+
+You can skip this step: Step 8 will simply ask you for each value. If you'd rather fill them in now:
+
+1. Open the `.env` file in TextEdit:
+
+```bash
+open -a TextEdit .env
+```
+
+2. Find the `USENET` section and fill in the values from [Usenet: what you need](#usenet-what-you-need). For example:
+```
+USENET_HOST=news.example.com
+USENET_PORT=563
+USENET_SSL=1
+USENET_USERNAME=myusername
+USENET_PASSWORD='my password'
+USENET_CONNECTIONS=20
+INDEXER_NAME=NZBgeek
+INDEXER_URL=https://api.nzbgeek.info
+INDEXER_API_KEY=0123456789abcdef0123456789abcdef
+```
+
+3. If a value has spaces or symbols in it (common in passwords), put single quotes around it, like `'my password'` above. A value can't contain a single quote (`'`) itself.
+
+4. Leave the `WIREGUARD_` lines alone. They aren't used in Usenet mode.
+
+5. Save and close TextEdit (Cmd+S, then Cmd+Q)
 
 ---
 
@@ -206,7 +304,7 @@ This will download everything it needs (about 2-3 GB, may take a few minutes on 
 bash scripts/health-check.sh
 ```
 
-Everything should show OK. If VPN shows FAIL, double-check your WireGuard keys in Step 5.
+Everything should show OK. If VPN shows FAIL, double-check your WireGuard keys in Step 5A. In Usenet mode the VPN check shows SKIP, which is expected, and you'll see `sabnzbd` in the list instead of `gluetun` and `qbittorrent`.
 
 ---
 
@@ -249,12 +347,20 @@ bash scripts/configure.sh
 ```
 
 The script will:
-- Configure the download client (qBittorrent) with the right settings
-- Set up all the search indexers (where to find movies/shows)
+- Configure the download client with the right settings (qBittorrent, or SABnzbd in Usenet mode)
+- Set up the search indexers (where to find movies/shows)
 - Connect everything together (Prowlarr, Radarr, Sonarr, Seerr)
 - Ask you to sign in to Seerr with Plex or Jellyfin (one browser step)
 
-At the end it will print your qBittorrent password and save credentials/API keys to `<MEDIA_DIR>/state/first-run-credentials.txt` (mode `600`, default path `~/Media/state/first-run-credentials.txt`).
+**In Usenet mode** it also:
+- Asks for any Usenet details you didn't put in `.env` in Step 5B (passwords and API keys are hidden as you type)
+- **Tests your details before changing anything.** You'll see `OK  Usenet provider login works` and `OK  Usenet indexer API key works`
+- If a test fails, it shows the reason (for example "Wrong api key") and asks you to type that part again. Answer `n` to stop; nothing will have been changed
+- Logs SABnzbd in to your provider, adds your indexer to Prowlarr, and points Radarr and Sonarr at SABnzbd
+
+**At the end**, if anything went wrong, you'll see a **"need attention"** list instead of "Configuration complete!". Fix each item and run `bash scripts/configure.sh` again. Running it more than once is safe.
+
+At the end it will print your qBittorrent (or SABnzbd) password and save credentials/API keys to `<MEDIA_DIR>/state/first-run-credentials.txt` (mode `600`, default path `~/Media/state/first-run-credentials.txt`).
 
 ---
 ## Step 9: Install Auto-Healer (Optional but Recommended)
@@ -296,7 +402,8 @@ You probably won't need these, but just in case:
 |------|-----|
 | Radarr (movies admin) | http://localhost:7878 |
 | Sonarr (TV admin) | http://localhost:8989 |
-| qBittorrent (downloads) | http://localhost:8080 |
+| qBittorrent (downloads, torrent mode) | http://localhost:8080 |
+| SABnzbd (downloads, Usenet mode) | http://localhost:8085 |
 
 **What happens automatically:**
 - New requests in Seerr get searched and downloaded
@@ -321,6 +428,24 @@ docker compose restart gluetun
 Open qBittorrent (http://localhost:8080) and check if torrents are active. If everything shows "stalled", the VPN tunnel may be down. Restart gluetun:
 ```bash
 docker compose restart gluetun
+```
+
+**Usenet: "Usenet server test did not pass":**
+SABnzbd couldn't log in to your provider. Open `.env` and check `USENET_HOST`, `USENET_PORT`, `USENET_USERNAME` and `USENET_PASSWORD` against your provider's welcome email. The port must be the SSL port (usually `563`) while `USENET_SSL=1`. Then run `bash scripts/configure.sh` again.
+
+**Usenet: "Credentials appears to be invalid" or "Invalid API Key" for the indexer:**
+Copy the API key again from your indexer's profile page into `INDEXER_API_KEY` in `.env`, check `INDEXER_URL`, then run `bash scripts/configure.sh` again.
+
+**Usenet: downloads fail with "missing articles" or "out of retention":**
+Your provider no longer has every piece of that file. Radarr/Sonarr will automatically try another release. If it keeps happening, consider adding a second (backup) provider in SABnzbd (http://localhost:8085 > Settings > Servers).
+
+**Switching between torrents and Usenet:**
+```bash
+cd ~/mac-media-stack
+docker compose down
+bash scripts/setup.sh --usenet     # or: --torrent
+docker compose up -d
+bash scripts/configure.sh
 ```
 
 **Plex doesn't see new movies:**

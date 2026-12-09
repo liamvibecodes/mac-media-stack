@@ -6,11 +6,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
+USENET_COMPOSE_FILE="$SCRIPT_DIR/docker-compose.usenet.yml"
 LOCK_FILE="$SCRIPT_DIR/IMAGE_LOCK.md"
 ENV_FILE="$SCRIPT_DIR/.env"
 
-PROFILES=(autoupdate jellyfin)
-OPTIONAL_SERVICES=(watchtower jellyfin)
+# "torrent" re-enables gluetun/qbittorrent when the Usenet override is layered in
+PROFILES=(autoupdate jellyfin torrent)
+OPTIONAL_SERVICES=(watchtower jellyfin sabnzbd)
 
 for cmd in docker awk sed mktemp; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -25,7 +27,8 @@ if [[ ! -f "$COMPOSE_FILE" ]]; then
 fi
 
 compose() {
-    docker compose "${PROFILE_ARGS[@]}" "$@"
+    # Explicit -f files: render every service from both compose files
+    docker compose --project-directory "$SCRIPT_DIR" -f "$COMPOSE_FILE" -f "$USENET_COMPOSE_FILE" "${PROFILE_ARGS[@]}" "$@"
 }
 
 PROFILE_ARGS=()
@@ -35,13 +38,14 @@ done
 
 tmp_map="$(mktemp)"
 tmp_compose="$(mktemp)"
+tmp_usenet="$(mktemp)"
 tmp_rendered="$(mktemp)"
 
 cleanup() {
     if [[ "${CREATED_ENV:-0}" == "1" ]]; then
         rm -f "$ENV_FILE"
     fi
-    rm -f "$tmp_map" "$tmp_compose" "$tmp_rendered"
+    rm -f "$tmp_map" "$tmp_compose" "$tmp_usenet" "$tmp_rendered"
 }
 trap cleanup EXIT
 
@@ -89,6 +93,7 @@ while IFS='|' read -r service image_ref; do
     sed -i '' -E "s#^${service}\\|.*#${service}|${digest}#" "$tmp_map"
 done < "$tmp_map"
 
+rewrite_images() {
 awk -F'|' '
     NR==FNR { lock[$1]=$2; next }
     /^[ ]{2}[a-zA-Z0-9_-]+:$/ {
@@ -104,9 +109,13 @@ awk -F'|' '
         next
     }
     { print }
-' "$tmp_map" "$COMPOSE_FILE" > "$tmp_compose"
+' "$tmp_map" "$1" > "$2"
+}
 
-mv "$tmp_compose" "$COMPOSE_FILE"
+rewrite_images "$COMPOSE_FILE" "$tmp_compose"
+rewrite_images "$USENET_COMPOSE_FILE" "$tmp_usenet"
+cat "$tmp_compose" > "$COMPOSE_FILE"
+cat "$tmp_usenet" > "$USENET_COMPOSE_FILE"
 
 docker_engine="$(docker version --format '{{.Server.Version}}')"
 platform="$(docker info --format '{{.Architecture}} ({{.OperatingSystem}})')"
@@ -115,7 +124,7 @@ date_utc="$(date -u +%F)"
 {
     echo "# Image Lock Matrix"
     echo
-    echo "This stack is pinned to exact image digests in \`docker-compose.yml\` for reproducible installs."
+    echo "This stack is pinned to exact image digests in \`docker-compose.yml\` (and \`docker-compose.usenet.yml\` for SABnzbd) for reproducible installs."
     echo
     echo "Tested lock snapshot:"
     echo "- Date: \`$date_utc\`"
@@ -146,4 +155,5 @@ date_utc="$(date -u +%F)"
 
 echo "Updated:"
 echo "  - $COMPOSE_FILE"
+echo "  - $USENET_COMPOSE_FILE"
 echo "  - $LOCK_FILE"

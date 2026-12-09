@@ -28,4 +28,9 @@ jobs:
           cp .env.example .env
           docker compose --profile autoupdate config >/dev/null
           docker compose --profile jellyfin config >/dev/null
+          # Usenet mode: SABnzbd in, gluetun/qbittorrent out
+          usenet_services="$(docker compose -f docker-compose.yml -f docker-compose.usenet.yml --profile jellyfin config --services)"
+          echo "$usenet_services" | grep -qx sabnzbd
+          ! echo "$usenet_services" | grep -qx qbittorrent
+          ! echo "$usenet_services" | grep -qx gluetun
           rm .env
