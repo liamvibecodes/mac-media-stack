@@ -1,7 +1,7 @@
 #!/bin/bash
 # Media Stack Setup Helper
 # Creates all required folders and prepares the .env file.
-# Usage: bash scripts/setup.sh [--media-dir DIR] [--help]
+# Usage: bash scripts/setup.sh [--media-dir DIR] [--usenet|--torrent] [--help]
 
 set -e
 
@@ -17,11 +17,17 @@ Creates Media folder structure and generates .env from .env.example.
 
 Options:
   --media-dir DIR   Media root path (default: ~/Media)
+  --usenet          Download with SABnzbd (Usenet) instead of qBittorrent + VPN
+  --torrent         Download with qBittorrent + VPN (the default)
   --help            Show this help message
+
+--usenet / --torrent also work on an existing .env to switch methods.
+Without either flag, the current choice in .env is left unchanged.
 EOF
 }
 
 MEDIA_DIR_OVERRIDE=""
+DOWNLOAD_CLIENT_OVERRIDE=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --media-dir)
@@ -32,6 +38,14 @@ while [[ $# -gt 0 ]]; do
             fi
             MEDIA_DIR_OVERRIDE="$2"
             shift 2
+            ;;
+        --usenet)
+            DOWNLOAD_CLIENT_OVERRIDE=sabnzbd
+            shift
+            ;;
+        --torrent)
+            DOWNLOAD_CLIENT_OVERRIDE=qbittorrent
+            shift
             ;;
         --help|-h)
             usage
@@ -68,12 +82,15 @@ USER_PGID=$(id -g)
 # Create folder structure
 echo "Creating folders..."
 mkdir -p "$MEDIA_DIR"/{config,Downloads,Movies,"TV Shows",logs}
-mkdir -p "$MEDIA_DIR"/config/{qbittorrent,prowlarr,sonarr,radarr,bazarr,seerr}
+mkdir -p "$MEDIA_DIR"/config/{qbittorrent,sabnzbd,prowlarr,sonarr,radarr,bazarr,seerr}
 echo -e "  ${GREEN}Done${NC}"
 echo ""
 
 # Create .env from example if it doesn't exist
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib/download-client.sh
+source "$SCRIPT_DIR/scripts/lib/download-client.sh"
+ENV_CREATED=false
 
 if [[ -f "$SCRIPT_DIR/.env" ]]; then
     echo -e "${YELLOW}Note:${NC} .env already exists. Skipping creation."
@@ -85,13 +102,34 @@ else
         | sed "s|PGID=20|PGID=$USER_PGID|g" \
         > "$SCRIPT_DIR/.env"
     chmod 600 "$SCRIPT_DIR/.env"
+    ENV_CREATED=true
     echo -e "  ${GREEN}Done${NC}"
+fi
+
+# Download method switch (only touches .env when a flag was given)
+if [[ -n "$DOWNLOAD_CLIENT_OVERRIDE" ]]; then
+    apply_download_client "$DOWNLOAD_CLIENT_OVERRIDE" "$SCRIPT_DIR/.env"
+    if [[ "$DOWNLOAD_CLIENT_OVERRIDE" == "sabnzbd" ]]; then
+        echo -e "  ${GREEN}Download method:${NC} Usenet (SABnzbd)"
+    else
+        echo -e "  ${GREEN}Download method:${NC} Torrent (qBittorrent + VPN)"
+    fi
+fi
+DOWNLOAD_CLIENT="$(get_download_client "$SCRIPT_DIR/.env")"
+
+if [[ "$ENV_CREATED" == true || -n "$DOWNLOAD_CLIENT_OVERRIDE" ]]; then
     echo ""
-    echo -e "${YELLOW}IMPORTANT:${NC} You still need to add your VPN keys to .env"
-    echo "  Open .env in a text editor and fill in:"
-    echo "    - WIREGUARD_PRIVATE_KEY"
-    echo "    - WIREGUARD_ADDRESSES"
-    echo "  (from your ProtonVPN account or provided to you)"
+    if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+        echo -e "${YELLOW}IMPORTANT:${NC} You still need your Usenet details."
+        echo "  Either fill in the USENET_* and INDEXER_* lines in .env now,"
+        echo "  or just run scripts/configure.sh later and it will ask for them."
+    else
+        echo -e "${YELLOW}IMPORTANT:${NC} You still need to add your VPN keys to .env"
+        echo "  Open .env in a text editor and fill in:"
+        echo "    - WIREGUARD_PRIVATE_KEY"
+        echo "    - WIREGUARD_ADDRESSES"
+        echo "  (from your ProtonVPN account or provided to you)"
+    fi
 fi
 
 echo ""
@@ -100,7 +138,11 @@ echo "  Setup complete!"
 echo "=============================="
 echo ""
 echo "Next steps:"
-echo "  1. Add VPN keys to .env (if not already done)"
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    echo "  1. Add Usenet details to .env (or let configure.sh ask for them)"
+else
+    echo "  1. Add VPN keys to .env (if not already done)"
+fi
 echo "  2. Run: docker compose up -d"
 echo "     (or: docker compose --profile jellyfin up -d if MEDIA_SERVER=jellyfin)"
 echo "  3. Run: bash scripts/health-check.sh"

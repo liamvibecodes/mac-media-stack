@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/Sonarr-00CCFF?style=flat-square&logo=sonarr&logoColor=white" />
   <img src="https://img.shields.io/badge/Radarr-FFC230?style=flat-square&logo=radarr&logoColor=black" />
   <img src="https://img.shields.io/badge/qBittorrent-2F67BA?style=flat-square&logo=qbittorrent&logoColor=white" />
+  <img src="https://img.shields.io/badge/SABnzbd-F5C800?style=flat-square&logoColor=black" />
   <img src="https://img.shields.io/badge/macOS-000000?style=flat-square&logo=apple&logoColor=white" />
   <br><br>
   <img src="https://img.shields.io/github/stars/liamvibecodes/mac-media-stack?style=flat-square&color=yellow" />
@@ -43,8 +44,9 @@ There are dozens of *arr stack Docker Compose repos on GitHub. Almost all of the
 | **Radarr** | Automatically finds and downloads movies |
 | **Sonarr** | Automatically finds and downloads TV shows |
 | **Prowlarr** | Manages search indexers for Radarr/Sonarr |
-| **qBittorrent** | Downloads torrents through a VPN tunnel |
-| **Gluetun** | VPN container (ProtonVPN WireGuard) so downloads are private |
+| **qBittorrent** | Downloads torrents through a VPN tunnel (default) |
+| **Gluetun** | VPN container (ProtonVPN WireGuard) so downloads are private (default) |
+| **SABnzbd** | Downloads from Usenet instead of torrents (opt-in via `--usenet` flag, replaces qBittorrent + Gluetun) |
 | **Bazarr** | Auto-fetches subtitles |
 | **FlareSolverr** | Bypasses Cloudflare protection on certain indexers |
 | **Watchtower** | Optional auto-updater (opt-in profile) |
@@ -53,14 +55,16 @@ There are dozens of *arr stack Docker Compose repos on GitHub. Almost all of the
 
 - macOS (any recent version)
 - [OrbStack](https://orbstack.dev) (recommended) or [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- A Plex account (free) or Jellyfin (no account needed)
-- ProtonVPN WireGuard credentials
+- [Plex Media Server](https://www.plex.tv/media-server-downloads/) installed, with a free Plex account, or Jellyfin (runs in Docker, no account needed)
+- **One** of these, depending on how you want to download:
+  - Torrents (default): ProtonVPN WireGuard credentials
+  - Usenet (`--usenet`): a Usenet provider account and a Usenet indexer account (no VPN needed). See [SETUP.md](SETUP.md#usenet-what-you-need).
 
 > **Why OrbStack?** It starts in ~2 seconds (vs 30s for Docker Desktop), uses ~1GB RAM (vs 4GB), and has 2-10x faster file I/O. It's a drop-in replacement that runs the same Docker commands. Docker Desktop works fine too.
 
 ## One-Command Install
 
-Requires OrbStack (or Docker Desktop) and Plex already installed. Handles everything else.
+Requires OrbStack (or Docker Desktop) and [Plex Media Server](https://www.plex.tv/media-server-downloads/) already installed. Handles everything else.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/liamvibecodes/mac-media-stack/main/bootstrap.sh | bash
@@ -71,6 +75,13 @@ Optional flags when running from a local clone:
 ```bash
 bash bootstrap.sh --media-dir /Volumes/T9/Media --install-dir ~/mac-media-stack --non-interactive
 bash bootstrap.sh --jellyfin  # use Jellyfin instead of Plex
+bash bootstrap.sh --usenet    # use Usenet (SABnzbd) instead of torrents + VPN
+```
+
+Flags also work with the one-liner:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/liamvibecodes/mac-media-stack/main/bootstrap.sh | bash -s -- --usenet
 ```
 
 ## Update Existing Clone
@@ -101,6 +112,14 @@ bash scripts/update-to-latest-release.sh
 
 **Jellyfin** is fully open source with no account needed. Add `--jellyfin` to the bootstrap command or set `MEDIA_SERVER=jellyfin` in `.env`. It runs as a Docker container alongside everything else.
 
+### Choosing How You Download
+
+**Torrents** (default) download from other people's computers. Your traffic goes through ProtonVPN (Gluetun) so your internet provider can't see it. Free indexers are set up for you.
+
+**Usenet** downloads from big paid servers over an encrypted (SSL) connection, so no VPN container is needed. It's usually faster and more reliable, but you need two paid accounts: a Usenet **provider** (the server) and a Usenet **indexer** (the search engine). Add `--usenet` to the bootstrap command, or run `bash scripts/setup.sh --usenet`. The configure script then sets up SABnzbd with your provider login and adds your indexer to Prowlarr. Switch back any time with `bash scripts/setup.sh --torrent`.
+
+Usenet mode never edits `docker-compose.yml`. It layers [`docker-compose.usenet.yml`](docker-compose.usenet.yml) on top (through a `COMPOSE_FILE` line in `.env`), which adds SABnzbd and keeps qBittorrent + Gluetun switched off.
+
 ## Manual Quick Start
 
 If you prefer to run each step yourself:
@@ -109,7 +128,8 @@ If you prefer to run each step yourself:
 git clone https://github.com/liamvibecodes/mac-media-stack.git
 cd mac-media-stack
 bash scripts/setup.sh        # creates folders, generates .env
-# edit .env and add your VPN keys
+# (Usenet instead? run: bash scripts/setup.sh --usenet)
+# edit .env and add your VPN keys (Usenet: your provider + indexer details)
 bash scripts/doctor.sh       # preflight validation before first boot
 docker compose up -d         # start everything
 # if MEDIA_SERVER=jellyfin in .env:
@@ -159,9 +179,12 @@ Everything else is automatic. Requests get searched, downloaded, imported, and s
 ```
 You (Seerr) -> Radarr/Sonarr -> Prowlarr (search) -> qBittorrent (download via VPN) -> Plex (watch)
                                                         Bazarr (subtitles) ^
+
+Usenet mode:
+You (Seerr) -> Radarr/Sonarr -> Prowlarr (your indexer) -> SABnzbd (download via SSL) -> Plex (watch)
 ```
 
-All services run as Docker containers. Plex runs natively on macOS (or Jellyfin runs in Docker if selected). Download traffic routes through ProtonVPN. Everything else uses your normal internet connection.
+All services run as Docker containers. Plex runs natively on macOS (or Jellyfin runs in Docker if selected). In torrent mode, download traffic routes through ProtonVPN. In Usenet mode, SABnzbd connects straight to your provider over SSL. Everything else uses your normal internet connection.
 
 ## Looking for More?
 

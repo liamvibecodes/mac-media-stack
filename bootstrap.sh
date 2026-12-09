@@ -15,6 +15,7 @@ MEDIA_DIR="$HOME/Media"
 INSTALL_DIR="$HOME/mac-media-stack"
 NON_INTERACTIVE=false
 MEDIA_SERVER=plex
+DOWNLOAD_CLIENT=qbittorrent
 
 usage() {
     cat <<EOF
@@ -24,6 +25,7 @@ Options:
   --media-dir DIR       Media root path (default: ~/Media)
   --install-dir DIR     Repo install directory (default: ~/mac-media-stack)
   --jellyfin            Use Jellyfin instead of Plex as your media server
+  --usenet              Download with SABnzbd (Usenet) instead of qBittorrent + VPN
   --non-interactive     Skip interactive prompts (manual Seerr wiring required)
   --help                Show this help message
 
@@ -32,6 +34,8 @@ Examples:
   bash bootstrap.sh --media-dir /Volumes/T9/Media
   bash bootstrap.sh --media-dir /Volumes/T9/Media --non-interactive
   bash bootstrap.sh --jellyfin
+  bash bootstrap.sh --usenet
+  bash bootstrap.sh --usenet --jellyfin
 EOF
 }
 
@@ -55,6 +59,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --jellyfin)
             MEDIA_SERVER=jellyfin
+            shift
+            ;;
+        --usenet)
+            DOWNLOAD_CLIENT=sabnzbd
             shift
             ;;
         --non-interactive)
@@ -129,7 +137,7 @@ else
 
         while [[ $attempt -lt $max_attempts ]]; do
             status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "$url" 2>/dev/null || true)
-            if [[ "$status" =~ ^(200|301|302|401|403)$ ]]; then
+            if [[ "$status" =~ ^(200|301|302|303|307|308|401|403)$ ]]; then
                 echo -e "  ${GREEN}OK${NC}  $name is reachable"
                 return 0
             fi
@@ -172,6 +180,10 @@ else
     fi
 fi
 
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    echo -e "${GREEN}OK${NC}  Downloading with Usenet (SABnzbd, no VPN needed)"
+fi
+
 # Check git
 if ! command -v git &>/dev/null; then
     echo -e "${YELLOW}..${NC}  git not found, installing Command Line Tools..."
@@ -204,7 +216,13 @@ echo ""
 
 # Setup
 echo -e "${CYAN}Running setup...${NC}"
-bash scripts/setup.sh --media-dir "$MEDIA_DIR"
+SETUP_ARGS=(--media-dir "$MEDIA_DIR")
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    SETUP_ARGS+=(--usenet)
+fi
+bash scripts/setup.sh "${SETUP_ARGS[@]}"
+# shellcheck source=scripts/lib/download-client.sh
+source scripts/lib/download-client.sh
 
 # Write media server choice to .env
 if grep -q '^MEDIA_SERVER=' .env 2>/dev/null; then
@@ -219,8 +237,23 @@ fi
 
 echo ""
 
-# VPN keys
-if grep -q "your_wireguard_private_key_here" .env 2>/dev/null; then
+# Usenet details (Usenet mode only)
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    missing_usenet="$(usenet_missing_settings .env | tr '\n' ' ')"
+    if [[ -n "${missing_usenet// /}" ]]; then
+        if [[ "$NON_INTERACTIVE" == true ]]; then
+            echo -e "${YELLOW}WARN${NC}  Non-interactive mode: Usenet details still empty in .env: $missing_usenet"
+            echo "  Fill them in before running scripts/configure.sh."
+        else
+            echo -e "${CYAN}Usenet Configuration${NC}"
+            prompt_usenet_details .env
+            echo -e "  ${GREEN}Usenet details saved${NC}"
+        fi
+    fi
+fi
+
+# VPN keys (torrent mode only)
+if [[ "$DOWNLOAD_CLIENT" != "sabnzbd" ]] && grep -q "your_wireguard_private_key_here" .env 2>/dev/null; then
     if [[ "$NON_INTERACTIVE" == true ]]; then
         echo -e "${YELLOW}WARN${NC}  Non-interactive mode: VPN placeholders still present in .env"
         echo "  Update WIREGUARD_PRIVATE_KEY and WIREGUARD_ADDRESSES before using the stack."
@@ -282,7 +315,11 @@ fi
 
 echo ""
 echo "Waiting for core services..."
-wait_for_service "qBittorrent" "http://localhost:8080" || true
+if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" ]]; then
+    wait_for_service "SABnzbd" "http://localhost:8085/api?mode=version" || true
+else
+    wait_for_service "qBittorrent" "http://localhost:8080" || true
+fi
 wait_for_service "Prowlarr" "http://localhost:9696" || true
 wait_for_service "Radarr" "http://localhost:7878" || true
 wait_for_service "Sonarr" "http://localhost:8989" || true
@@ -292,11 +329,17 @@ if [[ "$MEDIA_SERVER" == "jellyfin" ]]; then
 fi
 
 # Configure
+CONFIGURE_OK=true
 echo ""
 if [[ "$NON_INTERACTIVE" == true ]]; then
-    bash scripts/configure.sh --non-interactive
+    if [[ "$DOWNLOAD_CLIENT" == "sabnzbd" && -n "$(usenet_missing_settings .env)" ]]; then
+        echo -e "${YELLOW}WARN${NC}  Skipping auto-configure: Usenet details are missing from .env."
+        echo "  Fill them in, then run: bash scripts/configure.sh"
+    else
+        bash scripts/configure.sh --non-interactive || CONFIGURE_OK=false
+    fi
 else
-    bash scripts/configure.sh
+    bash scripts/configure.sh || CONFIGURE_OK=false
 fi
 
 # Auto-heal
@@ -306,7 +349,13 @@ bash scripts/install-auto-heal.sh
 
 echo ""
 echo "=============================="
-echo -e "  ${GREEN}Installation complete!${NC}"
+if [[ "$CONFIGURE_OK" == true ]]; then
+    echo -e "  ${GREEN}Installation complete!${NC}"
+else
+    echo -e "  ${YELLOW}Installed, but configuration needs attention${NC}"
+    echo "  Scroll up to the \"need attention\" list, fix those items,"
+    echo "  then run: cd $INSTALL_DIR && bash scripts/configure.sh"
+fi
 echo "=============================="
 echo ""
 echo "  Seerr (browse/request):  http://localhost:5055"
