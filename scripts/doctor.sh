@@ -143,7 +143,8 @@ else
     PORTS+=(32400)
 fi
 for port in "${PORTS[@]}"; do
-    owner=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $1}')
+    # lsof exits 1 when the port is free; || true stops set -e/pipefail from aborting
+    owner=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $1}' || true)
     if [[ -z "$owner" ]]; then
         ok "Port $port is free"
     else

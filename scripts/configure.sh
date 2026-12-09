@@ -97,14 +97,18 @@ api_post_json() {
         return 0
     fi
 
-    if grep -qiE "already exists|must be unique|duplicate" "$body_file"; then
+    if grep -qiE "already exists|already configured|must be unique|should be unique|duplicate" "$body_file"; then
         warn "$label (already configured)"
         rm -f "$body_file"
         return 0
     fi
 
     fail "$label (HTTP $http_code)"
-    sed -n '1,2p' "$body_file" >&2 || true
+    if grep -q '"errorMessage"' "$body_file"; then
+        sed -n 's/.*"errorMessage": *"\([^"]*\)".*/    \1/p' "$body_file" | sed "s/\\\\u0027/'/g" >&2
+    else
+        sed -n '1,2p' "$body_file" >&2 || true
+    fi
     rm -f "$body_file"
     return 1
 }
@@ -133,7 +137,7 @@ wait_for_service() {
     warn "Waiting for $name..."
     while [[ $attempt -lt $max_attempts ]]; do
         status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "$url" 2>/dev/null || true)
-        if [[ "$status" =~ ^(200|301|302|401|403)$ ]]; then
+        if [[ "$status" =~ ^(200|301|302|303|307|308|401|403)$ ]]; then
             log "$name is ready"
             return 0
         fi
@@ -473,7 +477,7 @@ api_post_json "Prowlarr connected to Sonarr" \
 api_post_json "Indexer sync triggered" \
     "http://localhost:9696/api/v1/command" \
     "$PROWLARR_KEY" \
-    '{"name": "SyncIndexers"}'
+    '{"name": "ApplicationIndexerSync"}'
 
 echo ""
 
@@ -487,10 +491,12 @@ if [[ "$NON_INTERACTIVE" == true ]]; then
     if [[ "$MEDIA_SERVER" == "jellyfin" ]]; then
         warn "Non-interactive mode: skipping Seerr Jellyfin sign-in prompt."
         warn "Manually open http://localhost:5055, select \"Use your Jellyfin account\","
-        warn "and enter http://jellyfin:8096 as the Jellyfin URL."
+        warn "and enter http://jellyfin:8096 as the Jellyfin URL. Then run this script again"
+        warn "to connect Seerr to Radarr/Sonarr."
     else
         warn "Non-interactive mode: skipping Seerr Plex sign-in prompt."
-        warn "Manually open http://localhost:5055 and sign in with Plex, then configure services in Seerr."
+        warn "Open http://localhost:5055 and sign in with Plex, then run this script again"
+        warn "to connect Seerr to Radarr/Sonarr."
     fi
 elif [[ "$MEDIA_SERVER" == "jellyfin" ]]; then
     echo -e "  ${YELLOW}ACTION NEEDED:${NC} Open ${CYAN}http://localhost:5055${NC} in your browser"
@@ -512,63 +518,100 @@ else
     sleep 3
 fi
 
-# Get Seerr API key from settings
-SEERR_KEY=$(curl -fsS "http://localhost:5055/api/v1/settings/main" 2>/dev/null | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
+# Seerr writes its API key to settings.json on first start. The key only
+# works once someone has signed in (that first user becomes the admin).
+SEERR_SETTINGS="$MEDIA_DIR/config/seerr/settings.json"
+SEERR_KEY="$(plutil -extract main.apiKey raw -o - "$SEERR_SETTINGS" 2>/dev/null || true)"
 
-if [[ -z "$SEERR_KEY" ]]; then
-    warn "Could not get Seerr API key. You may need to configure Radarr/Sonarr in Seerr manually."
-    warn "Go to Seerr Settings > Services and add Radarr (localhost:7878) and Sonarr (localhost:8989)."
+seerr_signed_in() {
+    [[ -n "$SEERR_KEY" ]] || return 1
+    [[ "$(curl -s -o /dev/null -w "%{http_code}" -H "X-Api-Key: $SEERR_KEY" \
+        "http://localhost:5055/api/v1/settings/radarr" 2>/dev/null)" == "200" ]]
+}
+
+if [[ "$NON_INTERACTIVE" != true ]]; then
+    until seerr_signed_in; do
+        echo -e "  ${YELLOW}Seerr doesn't show a signed-in admin yet.${NC}"
+        read -r -p "  Finish signing in at http://localhost:5055, then press Enter (or type s to skip): " seerr_answer
+        if [[ "$seerr_answer" =~ ^[Ss] ]]; then
+            break
+        fi
+        sleep 2
+    done
+fi
+
+# First quality profile from Radarr/Sonarr (Seerr needs its id and name).
+# plutil ships with macOS and can read JSON.
+first_profile() {
+    local url="$1"
+    local key="$2"
+    local field="$3"
+    local tmp value
+    tmp="$(mktemp)"
+    curl -fsS -H "X-Api-Key: $key" "$url" -o "$tmp" 2>/dev/null || true
+    value="$(plutil -extract "0.$field" raw -o - "$tmp" 2>/dev/null || true)"
+    rm -f "$tmp"
+    printf '%s' "$value"
+}
+
+# Add a Radarr/Sonarr server to Seerr unless one with that hostname exists
+seerr_add_service() {
+    local label="$1"
+    local service="$2"
+    local payload="$3"
+
+    if curl -s -H "X-Api-Key: $SEERR_KEY" "http://localhost:5055/api/v1/settings/$service" 2>/dev/null \
+        | grep -q "\"hostname\": *\"$service\""; then
+        warn "$label (already configured)"
+        return 0
+    fi
+    api_post_json "$label" "http://localhost:5055/api/v1/settings/$service" "$SEERR_KEY" "$payload"
+}
+
+if ! seerr_signed_in; then
+    warn "Seerr is not connected to Radarr/Sonarr yet: sign in at http://localhost:5055, then run this script again"
 else
-    # Get default quality profile and root folder IDs from Radarr
-    RADARR_PROFILE_ID=$(curl -fsS "http://localhost:7878/api/v3/qualityprofile" -H "X-Api-Key: $RADARR_KEY" 2>/dev/null | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+    RADARR_PROFILE_ID="$(first_profile "http://localhost:7878/api/v3/qualityprofile" "$RADARR_KEY" id)"
+    RADARR_PROFILE_NAME="$(first_profile "http://localhost:7878/api/v3/qualityprofile" "$RADARR_KEY" name)"
+    SONARR_PROFILE_ID="$(first_profile "http://localhost:8989/api/v3/qualityprofile" "$SONARR_KEY" id)"
+    SONARR_PROFILE_NAME="$(first_profile "http://localhost:8989/api/v3/qualityprofile" "$SONARR_KEY" name)"
     RADARR_PROFILE_ID="${RADARR_PROFILE_ID:-1}"
-
-    RADARR_ROOT_ID=$(curl -fsS "http://localhost:7878/api/v3/rootfolder" -H "X-Api-Key: $RADARR_KEY" 2>/dev/null | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-    RADARR_ROOT_ID="${RADARR_ROOT_ID:-1}"
-
-    # Get default quality profile and root folder IDs from Sonarr
-    SONARR_PROFILE_ID=$(curl -fsS "http://localhost:8989/api/v3/qualityprofile" -H "X-Api-Key: $SONARR_KEY" 2>/dev/null | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+    RADARR_PROFILE_NAME="${RADARR_PROFILE_NAME:-Any}"
     SONARR_PROFILE_ID="${SONARR_PROFILE_ID:-1}"
+    SONARR_PROFILE_NAME="${SONARR_PROFILE_NAME:-Any}"
 
-    SONARR_ROOT_ID=$(curl -fsS "http://localhost:8989/api/v3/rootfolder" -H "X-Api-Key: $SONARR_KEY" 2>/dev/null | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-    SONARR_ROOT_ID="${SONARR_ROOT_ID:-1}"
+    seerr_add_service "Seerr connected to Radarr" radarr "{
+        \"name\": \"Radarr\",
+        \"hostname\": \"radarr\",
+        \"port\": 7878,
+        \"apiKey\": \"$RADARR_KEY\",
+        \"useSsl\": false,
+        \"activeProfileId\": $RADARR_PROFILE_ID,
+        \"activeProfileName\": \"$RADARR_PROFILE_NAME\",
+        \"activeDirectory\": \"/movies\",
+        \"is4k\": false,
+        \"minimumAvailability\": \"released\",
+        \"isDefault\": true,
+        \"externalUrl\": \"http://localhost:7878\"
+    }"
 
-    # Add Radarr to Seerr
-    api_post_json "Seerr connected to Radarr" \
-        "http://localhost:5055/api/v1/settings/radarr" \
-        "$SEERR_KEY" \
-        "[{
-            \"name\": \"Radarr\",
-            \"hostname\": \"radarr\",
-            \"port\": 7878,
-            \"apiKey\": \"$RADARR_KEY\",
-            \"useSsl\": false,
-            \"activeProfileId\": $RADARR_PROFILE_ID,
-            \"activeDirectory\": \"/movies\",
-            \"is4k\": false,
-            \"isDefault\": true,
-            \"externalUrl\": \"http://localhost:7878\"
-        }]"
-
-    # Add Sonarr to Seerr
-    api_post_json "Seerr connected to Sonarr" \
-        "http://localhost:5055/api/v1/settings/sonarr" \
-        "$SEERR_KEY" \
-        "[{
-            \"name\": \"Sonarr\",
-            \"hostname\": \"sonarr\",
-            \"port\": 8989,
-            \"apiKey\": \"$SONARR_KEY\",
-            \"useSsl\": false,
-            \"activeProfileId\": $SONARR_PROFILE_ID,
-            \"activeDirectory\": \"/tv\",
-            \"activeAnimeProfileId\": $SONARR_PROFILE_ID,
-            \"activeAnimeDirectory\": \"/tv\",
-            \"is4k\": false,
-            \"isDefault\": true,
-            \"enableSeasonFolders\": true,
-            \"externalUrl\": \"http://localhost:8989\"
-        }]"
+    seerr_add_service "Seerr connected to Sonarr" sonarr "{
+        \"name\": \"Sonarr\",
+        \"hostname\": \"sonarr\",
+        \"port\": 8989,
+        \"apiKey\": \"$SONARR_KEY\",
+        \"useSsl\": false,
+        \"activeProfileId\": $SONARR_PROFILE_ID,
+        \"activeProfileName\": \"$SONARR_PROFILE_NAME\",
+        \"activeDirectory\": \"/tv\",
+        \"activeAnimeProfileId\": $SONARR_PROFILE_ID,
+        \"activeAnimeProfileName\": \"$SONARR_PROFILE_NAME\",
+        \"activeAnimeDirectory\": \"/tv\",
+        \"is4k\": false,
+        \"enableSeasonFolders\": true,
+        \"isDefault\": true,
+        \"externalUrl\": \"http://localhost:8989\"
+    }"
 fi
 
 echo ""
